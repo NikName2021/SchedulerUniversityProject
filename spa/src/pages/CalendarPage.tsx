@@ -4,6 +4,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Lock,
+  Pin,
+  PinOff,
   Repeat,
   Search,
   ShieldAlert,
@@ -11,6 +14,11 @@ import {
   Users,
 } from "lucide-react";
 import { useAppStore, type TeacherRestrictions } from "../store/useAppStore";
+import {
+  filterCalendarTeachers,
+  getNextEditModeAfterAction,
+  hasTeacherRestrictions,
+} from "../utils/teacherRestrictions";
 import { AvailabilityGrid, type EditMode } from "./calendar/AvailabilityGrid";
 import { IntervalEditor } from "./calendar/IntervalEditor";
 import { addDays, getStudyWeek } from "./calendar/dates";
@@ -21,8 +29,8 @@ const monthFormatter = new Intl.DateTimeFormat("ru-RU", {
   year: "numeric",
 });
 const editModes = [
-  { value: "specific", label: "Конкретный день", icon: CalendarDays },
   { value: "recurring", label: "Повтор (еженедельно)", icon: Repeat },
+  { value: "specific", label: "Конкретный день", icon: CalendarDays },
   { value: "time", label: "По времени", icon: Clock },
 ] as const;
 const restrictionModes = [
@@ -47,9 +55,19 @@ export function CalendarPage() {
   } = useAppStore();
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [query, setQuery] = useState("");
-  const [mode, setMode] = useState<EditMode>("specific");
+  const [onlyWithRestrictions, setOnlyWithRestrictions] = useState(false);
+  const [mode, setMode] = useState<EditMode>("recurring");
+  const [pinSpecificMode, setPinSpecificMode] = useState(false);
   const teacher = teachers.find((item) => item.id === selectedTeacherId);
   const week = getStudyWeek(currentDate);
+  const restrictedCount = teachers.filter((item) =>
+    hasTeacherRestrictions(item.restrictions),
+  ).length;
+  const filteredTeachers = filterCalendarTeachers(
+    teachers,
+    query,
+    onlyWithRestrictions,
+  );
 
   useEffect(() => {
     void fetchInitialData();
@@ -59,6 +77,25 @@ export function CalendarPage() {
     if (selectedTeacherId !== null)
       void saveTeacherRestrictions(selectedTeacherId);
   }, [saveTeacherRestrictions, selectedTeacherId]);
+
+  const completeGridEdit = useCallback(() => {
+    save();
+    setMode((current) => getNextEditModeAfterAction(current, pinSpecificMode));
+  }, [pinSpecificMode, save]);
+
+  const selectEditMode = (nextMode: EditMode) => {
+    setMode(nextMode);
+    if (nextMode !== "specific") setPinSpecificMode(false);
+  };
+
+  const togglePinSpecificMode = () => {
+    if (pinSpecificMode) {
+      setPinSpecificMode(false);
+      return;
+    }
+    setMode("specific");
+    setPinSpecificMode(true);
+  };
 
   const changeMode = (value: TeacherRestrictions["mode"]) => {
     if (!teacher || teacher.restrictions.mode === value) return;
@@ -101,24 +138,62 @@ export function CalendarPage() {
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
+            <div
+              className="calendar-teacher-filters"
+              role="group"
+              aria-label="Фильтр преподавателей"
+            >
+              <button
+                type="button"
+                className="app-toggle"
+                aria-pressed={!onlyWithRestrictions}
+                onClick={() => setOnlyWithRestrictions(false)}
+              >
+                Все ({teachers.length})
+              </button>
+              <button
+                type="button"
+                className="app-toggle"
+                aria-pressed={onlyWithRestrictions}
+                onClick={() => setOnlyWithRestrictions(true)}
+              >
+                С ограничениями ({restrictedCount})
+              </button>
+            </div>
             <div className="calendar-teacher-list">
-              {teachers
-                .filter((item) =>
-                  `${item.name} ${item.dept}`
-                    .toLowerCase()
-                    .includes(query.toLowerCase()),
-                )
-                .map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    aria-pressed={teacher?.id === item.id}
-                    onClick={() => setSelectedTeacherId(item.id)}
-                  >
-                    <strong>{item.name}</strong>
-                    {item.dept && <small>{item.dept}</small>}
-                  </button>
-                ))}
+              {filteredTeachers.length === 0 ? (
+                <p className="calendar-teacher-empty">
+                  {onlyWithRestrictions && !query.trim()
+                    ? "Нет преподавателей с ограничениями"
+                    : "Преподаватели не найдены"}
+                </p>
+              ) : (
+                filteredTeachers.map((item) => {
+                  const restricted = hasTeacherRestrictions(item.restrictions);
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      aria-pressed={teacher?.id === item.id}
+                      onClick={() => setSelectedTeacherId(item.id)}
+                    >
+                      <span className="calendar-teacher-item__title">
+                        <strong>{item.name}</strong>
+                        {restricted && (
+                          <span
+                            className="calendar-teacher-badge"
+                            title="Есть ограничения"
+                            aria-label="Есть ограничения"
+                          >
+                            <Lock size={12} aria-hidden="true" />
+                          </span>
+                        )}
+                      </span>
+                      {item.dept && <small>{item.dept}</small>}
+                    </button>
+                  );
+                })
+              )}
             </div>
           </aside>
           <section
@@ -176,12 +251,37 @@ export function CalendarPage() {
                         type="button"
                         key={value}
                         aria-pressed={mode === value}
-                        onClick={() => setMode(value)}
+                        onClick={() => selectEditMode(value)}
                       >
                         <Icon size={14} aria-hidden="true" />
                         {label}
                       </button>
                     ))}
+                    <button
+                      className="app-toggle"
+                      type="button"
+                      aria-pressed={pinSpecificMode}
+                      title="Зафиксировать режим «Конкретный день», чтобы отмечать несколько дней подряд"
+                      onClick={togglePinSpecificMode}
+                    >
+                      {pinSpecificMode ? (
+                        <Pin size={14} aria-hidden="true" />
+                      ) : (
+                        <PinOff size={14} aria-hidden="true" />
+                      )}
+                      {pinSpecificMode
+                        ? "День зафиксирован"
+                        : "Зафиксировать день"}
+                    </button>
+                    <small>
+                      {mode === "specific"
+                        ? pinSpecificMode
+                          ? "Режим зафиксирован — отметки применяются к конкретным датам"
+                          : "Одно ограничение на дату, далее снова еженедельно"
+                        : mode === "recurring"
+                          ? "Отметки применяются еженедельно"
+                          : "Добавьте временные интервалы ниже"}
+                    </small>
                   </div>
                   <div
                     className="calendar-toolbar__controls"
@@ -216,9 +316,9 @@ export function CalendarPage() {
                   }
                   onToggleDay={(type, date) => {
                     toggleDayRestriction(teacher.id, type, date);
-                    save();
+                    completeGridEdit();
                   }}
-                  onSave={save}
+                  onSave={completeGridEdit}
                 />
                 {mode === "time" && (
                   <IntervalEditor
